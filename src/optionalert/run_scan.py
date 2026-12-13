@@ -63,11 +63,17 @@ EQUITY_CONCURRENCY = 8  # moderate - yfinance is an unofficial/fragile scraper
 # the final cycle's Sheet writes always land. The next scheduled run (queued
 # behind this one by scan.yml's concurrency group) picks up from there.
 LOOP_MAX_RUNTIME = timedelta(hours=5, minutes=40)
-# How long --loop will wait for the open if it was started before it.
-LOOP_MAX_PREOPEN_WAIT = timedelta(hours=4)
-# Written when a loop stops on LOOP_MAX_RUNTIME before the close; scan.yml
-# then dispatches the next loop run itself.
+# Written when a loop stops on LOOP_MAX_RUNTIME before the close (still
+# waiting for the open, or mid-session); scan.yml then dispatches the next
+# loop run itself. There is no "too early, exit" cut-off any more: GitHub's
+# cron was measured (Dec 2026) firing 15-18h late, so every run landed either
+# after the close or more than 4h before the open and exited - no scan ran on
+# any trading day of Dec 7-11. A run that starts any time before the open now
+# waits for it, handing off to a fresh run every LOOP_MAX_RUNTIME.
 HANDOFF_MARKER = "scan_handoff_needed"
+# kind of the History row each scan cycle writes, so the EOD report can tell
+# "no large positions today" apart from "the scanner never ran today".
+SCAN_CYCLE_KIND = "SCAN_CYCLE"
 
 
 def parse_args():
@@ -163,15 +169,24 @@ def _send_digest(digest_hits, dry_run):
             send_telegram_message(text, silent=True)
 
 
-def _run_pool(fn, items, max_workers, *extra_args):
+def _run_pool(fn, items, max_workers, *extra_args) -> int:
+    """Runs fn over items; returns how many items succeeded."""
+    ok = 0
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = {pool.submit(fn, item, *extra_args): item for item in items}
         for future in futures:
             item = futures[future]
             try:
                 future.result()
+                ok += 1
             except Exception as exc:
                 logger.warning("scan failed for %s: %s", item, exc)
+    return ok
+
+
+def scan_cycle_row(now, ok: int, total: int) -> list:
+    """History heartbeat: one row per cycle, `ticker` holds "ok/total"."""
+    return [now.isoformat(), f"{ok}/{total}", "", SCAN_CYCLE_KIND, "", "", "", "", "", "", ""]
 
 
 def _batch_for(now, override_tickers, universe) -> list[str]:
@@ -201,16 +216,17 @@ def run_cycle(now, batch, spreadsheet, cooldown_state, dry_run) -> None:
     digest_hits: list[PositionHit] = []
     alert_lock = threading.Lock()
 
-    _run_pool(
+    ok = _run_pool(
         scan_equity_symbol, batch, EQUITY_CONCURRENCY,
         now, cooldown_state, alert_lock, dry_run, history_buffer, position_buffer, digest_hits,
     )
     _send_digest(digest_hits, dry_run)
 
     logger.info(
-        "cycle complete: %d new positions (%d in digest), %d stock-volume alerts",
-        len(position_buffer), len(digest_hits), len(history_buffer),
+        "cycle complete: %d/%d tickers scanned, %d new positions (%d in digest), %d stock-volume alerts",
+        ok, len(batch), len(position_buffer), len(digest_hits), len(history_buffer),
     )
+    history_buffer.append(scan_cycle_row(now, ok, len(batch)))
 
     if spreadsheet is not None and not dry_run:
         append_position_rows(spreadsheet, position_buffer)
@@ -250,12 +266,14 @@ def run_loop(dry_run: bool) -> int:
     if started > close_ts:
         logger.info("NYSE already closed for today - nothing to do")
         return 0
-    if open_ts - started > LOOP_MAX_PREOPEN_WAIT:
-        logger.info("started %s before the open - too early, exiting", open_ts - started)
-        return 0
     if started < open_ts:
-        logger.info("waiting %s for the open", open_ts - started)
-        _sleep_until(open_ts)
+        wait_until = min(open_ts, started + LOOP_MAX_RUNTIME)
+        logger.info("waiting %s for the open (until %s)", open_ts - started, wait_until.isoformat())
+        _sleep_until(wait_until)
+        if datetime.now(timezone.utc) < open_ts:
+            logger.info("still before the open at the runtime limit - requesting a follow-up run")
+            Path(HANDOFF_MARKER).touch()
+            return 0
 
     universe = get_universe()
     spreadsheet, cooldown_state = _open_sheets()

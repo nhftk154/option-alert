@@ -47,6 +47,32 @@ def fetch_today_history(spreadsheet, day: date):
     return _rows_for(spreadsheet, CONFIG.sheets.history_tab, CONFIG.sheets.history_header, day)
 
 
+SCAN_CYCLE_KIND = "SCAN_CYCLE"
+
+
+def scan_coverage_note(history) -> str | None:
+    """Hebrew warning when the day's report can't be trusted as "quiet":
+    no scan cycle was recorded at all, or every cycle failed to fetch data.
+    None when at least one cycle scanned some tickers."""
+    if history is None or history.empty or "kind" not in history:
+        cycles = None
+    else:
+        cycles = history[history["kind"] == SCAN_CYCLE_KIND]
+    if cycles is None or cycles.empty:
+        return ("הסורק לא רץ היום בשעות המסחר (לא נרשמה אף סריקה), "
+                "ולכן הדוח ריק. זה לא אומר שלא היו פוזיציות גדולות.")
+    ok_total = 0
+    for value in cycles["ticker"].astype(str):
+        try:
+            ok_total += int(value.split("/")[0])
+        except ValueError:
+            continue
+    if ok_total == 0:
+        return (f"הסורק רץ {len(cycles)} פעמים היום, אבל לא הצליח לשלוף נתונים "
+                "מ-Yahoo Finance באף סריקה, ולכן הדוח ריק.")
+    return None
+
+
 def prepare_positions(df):
     """One row per contract (a contract logged as INFO and later as ALERT the
     same day keeps its larger, later reading), numeric columns coerced, sorted
@@ -165,7 +191,7 @@ def _equity_volume_html(equity_volume) -> str:
     return f"<h3>נפח מסחר חריג במניה (פי {CONFIG.thresholds.equity_volume_multiplier:g}+ מהממוצע)</h3><p>{tickers}</p>"
 
 
-def compose_email(day: date, positions, equity_volume, summary: dict, charts: list[tuple[str, bytes]], table_limit: int = 50) -> EmailMessage:
+def compose_email(day: date, positions, equity_volume, summary: dict, charts: list[tuple[str, bytes]], table_limit: int = 50, scan_note: str | None = None) -> EmailMessage:
     msg = EmailMessage()
     msg["Subject"] = f"דוח יומי - פוזיציות גדולות באופציות ({day.isoformat()})"
     msg["From"] = os.environ["EMAIL_ADDRESS"]
@@ -180,7 +206,14 @@ def compose_email(day: date, positions, equity_volume, summary: dict, charts: li
         f"הטיקר עם הכי הרבה פרמיה: {html.escape(str(summary.get('top_ticker') or '-'))}</p>"
     )
 
-    if positions.empty:
+    warning_html = (
+        f'<p style="background:#fff3cd;border:1px solid #e0b100;padding:8px"><b>שימו לב:</b> {html.escape(scan_note)}</p>'
+        if scan_note else ""
+    )
+
+    if positions.empty and scan_note:
+        tables_html = ""
+    elif positions.empty:
         tables_html = "<p>לא נמצאו היום פוזיציות מעל הסף.</p>"
     else:
         tables_html = (
@@ -195,6 +228,7 @@ def compose_email(day: date, positions, equity_volume, summary: dict, charts: li
     html_body = (
         f'<div dir="rtl" style="font-family:Arial,sans-serif;text-align:right">'
         f"<h2>דוח יומי - פוזיציות גדולות באופציות</h2>"
+        f"{warning_html}"
         f"{summary_html}"
         f"{tables_html}"
         f"{_equity_volume_html(equity_volume)}"

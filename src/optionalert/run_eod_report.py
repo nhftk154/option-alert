@@ -12,6 +12,7 @@ from .email_report import (
     fetch_today_history,
     fetch_today_positions,
     prepare_positions,
+    scan_coverage_note,
     send_email,
 )
 from .market_hours import NY_TZ, was_trading_day
@@ -44,7 +45,10 @@ def main() -> int:
     equity_volume = history[history["kind"] == "EQUITY_VOLUME"] if not history.empty else history
     summary = build_summary(positions, equity_volume)
     charts = build_charts(positions)
-    msg = compose_email(day, positions, equity_volume, summary, charts)
+    scan_note = scan_coverage_note(history)
+    if scan_note:
+        logger.warning("scan coverage problem for %s: %s", day, scan_note)
+    msg = compose_email(day, positions, equity_volume, summary, charts, scan_note=scan_note)
     send_email(msg)
     logger.info("EOD report for %s sent: %d positions", day, summary["total"])
     return 0
