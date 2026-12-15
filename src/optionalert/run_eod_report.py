@@ -20,7 +20,7 @@ from .email_report import (
     scan_coverage_note,
     send_email,
 )
-from .market_hours import NY_TZ, was_trading_day
+from .market_hours import NY_TZ, nyse_session
 from .sheets_client import mark_report_sent, open_spreadsheet, report_already_sent
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -38,15 +38,25 @@ def report_day(now_utc: datetime) -> date:
 
 
 def main() -> int:
-    force = "--force" in sys.argv[1:]
-    day = report_day(datetime.now(timezone.utc))
-    # Noon New York time on that day, just to ask "was it a trading day".
-    if not was_trading_day(datetime.combine(day, time(12, 0), tzinfo=NY_TZ)):
+    return run(datetime.now(timezone.utc), force="--force" in sys.argv[1:])
+
+
+def run(now: datetime, force: bool = False) -> int:
+    day = report_day(now)
+    # Noon New York time on that day, just to look up its session.
+    session = nyse_session(datetime.combine(day, time(12, 0), tzinfo=NY_TZ))
+    if session is None:
         logger.info("%s was not a trading day - skipping EOD report", day)
+        return 0
+    close_ts = session[1]
+    # The backup cron fired 18h late on Dec 15 2026, mid-session, and sent a
+    # partial report for a day still trading. Only report a day once it closed.
+    if now < close_ts and not force:
+        logger.info("NYSE still open on %s (closes %s) - skipping EOD report", day, close_ts.isoformat())
         return 0
 
     spreadsheet = open_spreadsheet()
-    if not force and report_already_sent(spreadsheet, day):
+    if not force and report_already_sent(spreadsheet, day, close_ts):
         logger.info("EOD report for %s was already sent - skipping (use --force to resend)", day)
         return 0
     positions = prepare_positions(fetch_today_positions(spreadsheet, day))
@@ -59,7 +69,7 @@ def main() -> int:
         logger.warning("scan coverage problem for %s: %s", day, scan_note)
     msg = compose_email(day, positions, equity_volume, summary, charts, scan_note=scan_note)
     send_email(msg)
-    mark_report_sent(spreadsheet, day, datetime.now(timezone.utc), summary["total"])
+    mark_report_sent(spreadsheet, day, now, summary["total"])
     logger.info("EOD report for %s sent: %d positions", day, summary["total"])
     return 0
 

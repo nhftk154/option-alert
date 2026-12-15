@@ -151,24 +151,40 @@ class _FakeTab:
         return [r[i - 1] for r in self.rows]
 
 
-def test_report_is_sent_once_per_day(monkeypatch):
+def _eod_with_fake_sheet(monkeypatch):
     from optionalert import run_eod_report as eod
 
     sheet = _FakeSheet()
     sent = []
-    monkeypatch.setattr(eod, "report_day", lambda now: date(2026, 12, 14))
-    monkeypatch.setattr(eod, "was_trading_day", lambda ts: True)
+    monkeypatch.setattr(eod, "nyse_session", lambda ts: (OPEN, CLOSE))
     monkeypatch.setattr(eod, "open_spreadsheet", lambda: sheet)
     monkeypatch.setattr(eod, "fetch_today_positions", lambda s, d: pd.DataFrame())
     monkeypatch.setattr(eod, "fetch_today_history", lambda s, d: pd.DataFrame())
     monkeypatch.setattr(eod, "build_charts", lambda p: [])
     monkeypatch.setattr(eod, "compose_email", lambda *a, **k: "msg")
     monkeypatch.setattr(eod, "send_email", sent.append)
+    return eod, sent
 
-    monkeypatch.setattr(eod.sys, "argv", ["run_eod_report"])
-    assert eod.main() == 0 and eod.main() == 0
+
+def test_report_is_sent_once_per_day(monkeypatch):
+    eod, sent = _eod_with_fake_sheet(monkeypatch)
+    after_close = CLOSE + timedelta(minutes=1)
+    assert eod.run(after_close) == 0 and eod.run(after_close + timedelta(hours=8)) == 0
     assert len(sent) == 1
+    eod.run(after_close, force=True)
+    assert len(sent) == 2
 
-    monkeypatch.setattr(eod.sys, "argv", ["run_eod_report", "--force"])
-    eod.main()
+
+def test_late_cron_mid_session_sends_nothing(monkeypatch):
+    # Dec 15 2026: the 21:30 UTC cron of Dec 14 fired at 15:33 UTC, mid-session.
+    eod, sent = _eod_with_fake_sheet(monkeypatch)
+    assert eod.run(OPEN + timedelta(hours=1)) == 0
+    assert sent == []
+
+
+def test_partial_report_sent_before_the_close_does_not_block_the_full_one(monkeypatch):
+    eod, sent = _eod_with_fake_sheet(monkeypatch)
+    eod.run(OPEN + timedelta(hours=1), force=True)          # partial, before the close
+    eod.run(CLOSE + timedelta(seconds=30))                    # full report at the close
+    eod.run(CLOSE + timedelta(hours=2))                       # backup cron: already sent
     assert len(sent) == 2

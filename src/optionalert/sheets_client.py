@@ -42,9 +42,23 @@ def append_history_rows(spreadsheet, rows: list[list]) -> None:
     ws.append_rows(rows, value_input_option="RAW")
 
 
-def report_already_sent(spreadsheet, day) -> bool:
+def report_already_sent(spreadsheet, day, not_before) -> bool:
+    """True if `day`'s report went out at or after `not_before` (that day's
+    close). A send from before the close was a partial, mid-session report and
+    doesn't count - the full one must still go out."""
+    from datetime import datetime
+
     ws = get_or_create_worksheet(spreadsheet, CONFIG.sheets.reports_tab, CONFIG.sheets.reports_header)
-    return day.isoformat() in ws.col_values(1)[1:]
+    days, sent = ws.col_values(1)[1:], ws.col_values(2)[1:]
+    for d, s in zip(days, sent):
+        if d != day.isoformat():
+            continue
+        try:
+            if datetime.fromisoformat(s) >= not_before:
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 def mark_report_sent(spreadsheet, day, sent_utc, positions: int) -> None:
