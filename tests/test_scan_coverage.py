@@ -94,3 +94,81 @@ def test_email_shows_warning_instead_of_quiet_day(monkeypatch):
     body = msg.get_body(("html",)).get_content()
     assert "הסורק לא רץ" in body
     assert "לא נמצאו היום פוזיציות" not in body
+
+
+def test_loop_reaching_the_close_requests_the_eod_report(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    clock = _Clock(CLOSE - timedelta(hours=2))
+    clock.install(monkeypatch)
+    monkeypatch.setattr(run_scan, "get_universe", lambda: ["AAPL"])
+    monkeypatch.setattr(run_scan, "_open_sheets", lambda: (None, {}))
+    monkeypatch.setattr(run_scan, "_batch_for", lambda now, override, universe: universe)
+    monkeypatch.setattr(run_scan, "run_cycle", lambda now, *a: None)
+
+    assert run_scan.run_loop(dry_run=True) == 0
+    assert (tmp_path / run_scan.EOD_REPORT_MARKER).exists()
+    assert not (tmp_path / run_scan.HANDOFF_MARKER).exists()
+
+
+def test_loop_stopping_on_runtime_limit_does_not_request_the_report(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    clock = _Clock(OPEN - timedelta(hours=3))
+    clock.install(monkeypatch)
+    monkeypatch.setattr(run_scan, "get_universe", lambda: ["AAPL"])
+    monkeypatch.setattr(run_scan, "_open_sheets", lambda: (None, {}))
+    monkeypatch.setattr(run_scan, "_batch_for", lambda now, override, universe: universe)
+    monkeypatch.setattr(run_scan, "run_cycle", lambda now, *a: None)
+
+    run_scan.run_loop(dry_run=True)
+    assert not (tmp_path / run_scan.EOD_REPORT_MARKER).exists()
+
+
+class _FakeSheet:
+    def __init__(self):
+        self.tabs = {}
+
+    def worksheet(self, name):
+        if name not in self.tabs:
+            raise KeyError(name)
+        return self.tabs[name]
+
+    def add_worksheet(self, title, rows, cols):
+        self.tabs[title] = _FakeTab()
+        return self.tabs[title]
+
+
+class _FakeTab:
+    def __init__(self):
+        self.rows = []
+
+    def append_row(self, row, value_input_option=None):
+        self.rows.append([str(v) for v in row])
+
+    def row_values(self, i):
+        return self.rows[i - 1] if len(self.rows) >= i else []
+
+    def col_values(self, i):
+        return [r[i - 1] for r in self.rows]
+
+
+def test_report_is_sent_once_per_day(monkeypatch):
+    from optionalert import run_eod_report as eod
+
+    sheet = _FakeSheet()
+    sent = []
+    monkeypatch.setattr(eod, "report_day", lambda now: date(2026, 12, 14))
+    monkeypatch.setattr(eod, "was_trading_day", lambda ts: True)
+    monkeypatch.setattr(eod, "open_spreadsheet", lambda: sheet)
+    monkeypatch.setattr(eod, "fetch_today_positions", lambda s, d: pd.DataFrame())
+    monkeypatch.setattr(eod, "fetch_today_history", lambda s, d: pd.DataFrame())
+    monkeypatch.setattr(eod, "build_charts", lambda p: [])
+    monkeypatch.setattr(eod, "compose_email", lambda *a, **k: "msg")
+    monkeypatch.setattr(eod, "send_email", sent.append)
+
+    monkeypatch.setattr(eod.sys, "argv", ["run_eod_report"])
+    assert eod.main() == 0 and eod.main() == 0
+    assert len(sent) == 1
+
+    monkeypatch.setattr(eod.sys, "argv", ["run_eod_report", "--force"])
+    eod.main()
+    assert len(sent) == 2

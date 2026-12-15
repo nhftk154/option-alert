@@ -71,6 +71,9 @@ LOOP_MAX_RUNTIME = timedelta(hours=5, minutes=40)
 # any trading day of Dec 7-11. A run that starts any time before the open now
 # waits for it, handing off to a fresh run every LOOP_MAX_RUNTIME.
 HANDOFF_MARKER = "scan_handoff_needed"
+# Written when a loop runs to the close; scan.yml then dispatches
+# eod_report.yml right away instead of relying on its cron alone.
+EOD_REPORT_MARKER = "eod_report_needed"
 # kind of the History row each scan cycle writes, so the EOD report can tell
 # "no large positions today" apart from "the scanner never ran today".
 SCAN_CYCLE_KIND = "SCAN_CYCLE"
@@ -296,7 +299,8 @@ def run_loop(dry_run: bool) -> int:
         _sleep_until(next_start)
 
     if datetime.now(timezone.utc) >= close_ts:
-        logger.info("loop finished (market closed)")
+        logger.info("loop finished (market closed) - requesting the EOD report")
+        Path(EOD_REPORT_MARKER).touch()
     else:
         # Stopped on LOOP_MAX_RUNTIME with the market still open: ask
         # scan.yml to start the next loop rather than hoping a cron fires.

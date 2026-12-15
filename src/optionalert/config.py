@@ -92,6 +92,10 @@ class SheetsConfig:
     history_tab: str = "History"
     cooldown_tab: str = "Cooldown"
     positions_tab: str = "Positions"
+    # One row per New York day whose EOD email went out, so the scanner's
+    # trigger at the close and the backup cron never send the same day twice.
+    reports_tab: str = "Reports"
+    reports_header: tuple = ("report_day", "sent_utc", "positions")
     history_header: tuple = (
         "timestamp_utc", "ticker", "asset_class", "kind", "score",
         "sub_vol_oi", "sub_iv", "sub_block", "strike", "expiry", "notional_usd",

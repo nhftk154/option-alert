@@ -42,6 +42,16 @@ def append_history_rows(spreadsheet, rows: list[list]) -> None:
     ws.append_rows(rows, value_input_option="RAW")
 
 
+def report_already_sent(spreadsheet, day) -> bool:
+    ws = get_or_create_worksheet(spreadsheet, CONFIG.sheets.reports_tab, CONFIG.sheets.reports_header)
+    return day.isoformat() in ws.col_values(1)[1:]
+
+
+def mark_report_sent(spreadsheet, day, sent_utc, positions: int) -> None:
+    ws = get_or_create_worksheet(spreadsheet, CONFIG.sheets.reports_tab, CONFIG.sheets.reports_header)
+    ws.append_row([day.isoformat(), sent_utc.isoformat(), positions], value_input_option="RAW")
+
+
 def append_position_rows(spreadsheet, rows: list[list]) -> None:
     if not rows:
         return

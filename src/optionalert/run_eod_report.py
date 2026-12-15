@@ -1,5 +1,10 @@
 """Entrypoint for eod_report.yml. No-ops on weekends/holidays (checked here,
-not via cron) so the schedule YAML can stay a simple weekday cron."""
+not via cron) so the schedule YAML can stay a simple weekday cron.
+
+Started two ways: by the scan loop the moment it finishes at the close
+(scan.yml dispatches this workflow), and by eod_report.yml's own cron as a
+backup - GitHub dropped that cron entirely on Dec 14 2026. Each New York day
+is sent once (Reports tab); pass --force to send it again."""
 
 import logging
 import sys
@@ -16,7 +21,7 @@ from .email_report import (
     send_email,
 )
 from .market_hours import NY_TZ, was_trading_day
-from .sheets_client import open_spreadsheet
+from .sheets_client import mark_report_sent, open_spreadsheet, report_already_sent
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
@@ -33,6 +38,7 @@ def report_day(now_utc: datetime) -> date:
 
 
 def main() -> int:
+    force = "--force" in sys.argv[1:]
     day = report_day(datetime.now(timezone.utc))
     # Noon New York time on that day, just to ask "was it a trading day".
     if not was_trading_day(datetime.combine(day, time(12, 0), tzinfo=NY_TZ)):
@@ -40,6 +46,9 @@ def main() -> int:
         return 0
 
     spreadsheet = open_spreadsheet()
+    if not force and report_already_sent(spreadsheet, day):
+        logger.info("EOD report for %s was already sent - skipping (use --force to resend)", day)
+        return 0
     positions = prepare_positions(fetch_today_positions(spreadsheet, day))
     history = fetch_today_history(spreadsheet, day)
     equity_volume = history[history["kind"] == "EQUITY_VOLUME"] if not history.empty else history
@@ -50,6 +59,7 @@ def main() -> int:
         logger.warning("scan coverage problem for %s: %s", day, scan_note)
     msg = compose_email(day, positions, equity_volume, summary, charts, scan_note=scan_note)
     send_email(msg)
+    mark_report_sent(spreadsheet, day, datetime.now(timezone.utc), summary["total"])
     logger.info("EOD report for %s sent: %d positions", day, summary["total"])
     return 0
 

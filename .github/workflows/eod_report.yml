@@ -4,7 +4,13 @@ on:
   schedule:
     # 21:30 UTC - after NYSE close under both EDT (20:00 UTC) and EST (21:00 UTC).
     - cron: '30 21 * * 1-5'
+  # Also dispatched by scan.yml when the scan loop finishes at the close.
   workflow_dispatch:
+    inputs:
+      force:
+        description: 'Send even if this day was already sent'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,4 +36,4 @@ jobs:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
           PYTHONPATH: src
-        run: python -m optionalert.run_eod_report
+        run: python -m optionalert.run_eod_report ${{ inputs.force && '--force' || '' }}

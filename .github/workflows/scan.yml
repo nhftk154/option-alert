@@ -76,3 +76,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run scan.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"
+
+      - name: Send the EOD report
+        # run_scan.py leaves this marker when its loop ran to the close. The
+        # report's own 21:30 UTC cron stays as a backup (GitHub dropped it on
+        # Dec 14 2026); the Reports tab keeps a day from being sent twice.
+        if: always() && hashFiles('eod_report_needed') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run eod_report.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"
